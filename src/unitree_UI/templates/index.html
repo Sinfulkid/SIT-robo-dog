@@ -1,16 +1,18 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Unitree Go2 Live Vision & SLAM</title>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Unitree Go2 Vision & 3D SLAM</title>
     <style>
         :root {
             --bg-color: #0d0f12;
             --card-color: #1a1f26;
             --accent-color: #00ff66;
             --text-color: #ffffff;
+            --border-color: #2d3748;
         }
+        * { box-sizing: border-box; }
         body {
             font-family: 'Segoe UI', Arial, sans-serif;
             background: var(--bg-color);
@@ -27,6 +29,10 @@
             text-transform: uppercase;
             letter-spacing: 2px;
         }
+        .status-bar {
+            margin: 0;
+            font-size: 14px;
+        }
         .dashboard {
             display: grid;
             grid-template-columns: 1.4fr 1fr;
@@ -42,9 +48,21 @@
             padding: 20px;
             box-shadow: 0 4px 6px rgba(0,0,0,0.3);
         }
+        .panel-top {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 12px;
+            gap: 10px;
+            flex-wrap: wrap;
+        }
         .panel h2 {
-            margin-top: 0;
+            margin: 0;
             font-size: 18px;
+        }
+        .meta {
+            font-size: 12px;
+            color: #a0aec0;
         }
         .feed-box {
             width: 100%;
@@ -54,31 +72,274 @@
             display: block;
             background: #000;
         }
+        #viewer-box {
+            width: 100%;
+            aspect-ratio: 4 / 3;
+            min-height: 360px;
+            border-radius: 8px;
+            border: 2px solid #2d3748;
+            overflow: hidden;
+            background: #07090c;
+        }
+        .controls-row {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-top: 10px;
+            font-size: 12px;
+            color: #cbd5e0;
+            gap: 10px;
+            flex-wrap: wrap;
+        }
+        .legend-items {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            flex-wrap: wrap;
+        }
+        .swatch {
+            display: inline-block;
+            width: 10px;
+            height: 10px;
+            border-radius: 2px;
+            margin-right: 4px;
+            vertical-align: middle;
+        }
+        .controls-row button {
+            background: #252f3d;
+            color: #ffffff;
+            border: 1px solid #3c4b61;
+            border-radius: 6px;
+            padding: 4px 10px;
+            font-size: 12px;
+            cursor: pointer;
+        }
+        .controls-row button:hover {
+            background: #324054;
+        }
         @media (max-width: 900px) {
             .dashboard {
                 grid-template-columns: 1fr;
             }
         }
     </style>
+    <script type="importmap">
+    {
+        "imports": {
+            "three": "/static/vendor/three/three.module.js",
+            "three/addons/controls/OrbitControls.js": "/static/vendor/three/OrbitControls.js"
+        }
+    }
+    </script>
 </head>
 <body>
 
     <h1>Unitree Go2 Vision & SLAM</h1>
-    <p>System Connection: <span style="color: var(--accent-color); font-weight: bold;">ONLINE</span></p>
+    <p class="status-bar">
+        System Connection: <span style="color: var(--accent-color); font-weight: bold;">ONLINE</span>
+        &nbsp;|&nbsp; Voxels: <span id="voxel-count">0</span>
+    </p>
 
     <div class="dashboard">
         <!-- LEFT PANEL: Camera Stream -->
         <div class="panel">
-            <h2>🎥 Primary Camera Stream</h2>
+            <div class="panel-top">
+                <h2>🎥 Primary Camera Stream</h2>
+                <span class="meta">Live Feed</span>
+            </div>
             <img class="feed-box" src="/video_feed" alt="Go2 Camera Feed" />
         </div>
 
-        <!-- RIGHT PANEL: Live SLAM / LiDAR Environment -->
+        <!-- RIGHT PANEL: Live 3D Voxel SLAM Environment -->
         <div class="panel">
-            <h2>🧭 Live SLAM Environment (LiDAR)</h2>
-            <img class="feed-box" src="/slam_feed" alt="Go2 SLAM Map" />
+            <div class="panel-top">
+                <h2>🧭 Live SLAM Environment (LiDAR)</h2>
+                <span class="meta">Drag: Orbit · Scroll: Zoom</span>
+            </div>
+            <div id="viewer-box"></div>
+            <div class="controls-row">
+                <div class="legend-items">
+                    <span><i class="swatch" style="background:#2d6a5b;"></i>Floor</span>
+                    <span><i class="swatch" style="background:#ff9f1c;"></i>Obstacle / Low Wall</span>
+                    <span><i class="swatch" style="background:#ff3b5c;"></i>High / Overhead</span>
+                </div>
+                <button id="clear-voxels" type="button">Clear Map</button>
+            </div>
         </div>
     </div>
 
+    <script type="module">
+        import * as THREE from 'three';
+        import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+        const container = document.getElementById('viewer-box');
+        const voxelCountEl = document.getElementById('voxel-count');
+        const clearBtn = document.getElementById('clear-voxels');
+
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color(0x07090c);
+
+        const camera = new THREE.PerspectiveCamera(
+            60,
+            container.clientWidth / Math.max(container.clientHeight, 1),
+            0.05,
+            100
+        );
+        camera.position.set(-1.8, 1.8, 2.4);
+
+        const renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(container.clientWidth, container.clientHeight);
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+        container.appendChild(renderer.domElement);
+
+        scene.add(new THREE.AmbientLight(0xffffff, 0.75));
+        const dirLight = new THREE.DirectionalLight(0xffffff, 0.85);
+        dirLight.position.set(4, 8, 5);
+        scene.add(dirLight);
+
+        const controls = new OrbitControls(camera, renderer.domElement);
+        controls.enableDamping = true;
+        controls.dampingFactor = 0.06;
+        controls.target.set(0, 0, 0);
+        controls.update();
+
+        // Ground reference grid
+        const grid = new THREE.GridHelper(12, 24, 0x374151, 0x18202c);
+        grid.position.y = -0.35;
+        scene.add(grid);
+
+        // Static center dot at (0, 0, 0) — never rotated or moved
+        const centerDot = new THREE.Mesh(
+            new THREE.SphereGeometry(0.07, 16, 16),
+            new THREE.MeshBasicMaterial({ color: 0xffc800 })
+        );
+        centerDot.position.set(0, 0, 0);
+        scene.add(centerDot);
+
+        // Forward direction line from (0, 0, 0) along -Z (robot +X forward)
+        const fwdPoints = [
+            new THREE.Vector3(0, 0, 0),
+            new THREE.Vector3(0, 0, -1.2)
+        ];
+        const fwdLine = new THREE.Line(
+            new THREE.BufferGeometry().setFromPoints(fwdPoints),
+            new THREE.LineBasicMaterial({ color: 0x00ff66 })
+        );
+        scene.add(fwdLine);
+
+        // Rolling buffer of recent UDP frames so the map updates, shifts, and rotates with the robot
+        const HISTORY_FRAMES = 3;
+        const VOXEL_SIZE = 0.05;
+        const MAX_VOXELS = 25000;
+        const frameBuffer = [];
+
+        const boxGeo = new THREE.BoxGeometry(VOXEL_SIZE * 0.95, VOXEL_SIZE * 0.95, VOXEL_SIZE * 0.95);
+        const boxMat = new THREE.MeshStandardMaterial({ roughness: 0.6 });
+        const instancedMesh = new THREE.InstancedMesh(boxGeo, boxMat, MAX_VOXELS);
+        instancedMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+        instancedMesh.frustumCulled = false;
+        instancedMesh.count = 0;
+        scene.add(instancedMesh);
+
+        const dummy = new THREE.Object3D();
+        const tmpColor = new THREE.Color();
+
+        const FLOOR_MAX_Z = -0.22;
+        const OBSTACLE_MAX_Z = 0.35;
+
+        function heightToColor(zRobot, outColor) {
+            if (zRobot <= FLOOR_MAX_Z) {
+                // Muted dark emerald-slate for floor so obstacles stand out
+                outColor.setHex(0x2d6a5b);
+            } else if (zRobot <= OBSTACLE_MAX_Z) {
+                // Warm amber-orange gradient for obstacles / low rises
+                const t = (zRobot - FLOOR_MAX_Z) / Math.max(0.01, OBSTACLE_MAX_Z - FLOOR_MAX_Z);
+                outColor.setHSL(0.11 - t * 0.05, 0.95, 0.55);
+            } else {
+                // Bright coral-red for higher walls / upper features
+                outColor.setHex(0xff3b5c);
+            }
+        }
+
+        function rebuildFromBuffer() {
+            const activeVoxels = new Map();
+            for (const floats of frameBuffer) {
+                const count = Math.floor(floats.length / 3);
+                for (let i = 0; i < count; i++) {
+                    const rx = floats[i * 3 + 0];
+                    const ry = floats[i * 3 + 1];
+                    const rz = floats[i * 3 + 2];
+
+                    const tx = Math.round((-ry) / VOXEL_SIZE) * VOXEL_SIZE;
+                    const ty = Math.round(rz / VOXEL_SIZE) * VOXEL_SIZE;
+                    const tz = Math.round((-rx) / VOXEL_SIZE) * VOXEL_SIZE;
+
+                    const key = `${tx.toFixed(2)},${ty.toFixed(2)},${tz.toFixed(2)}`;
+                    activeVoxels.set(key, { tx, ty, tz, zRobot: rz });
+                }
+            }
+
+            let idx = 0;
+            for (const v of activeVoxels.values()) {
+                if (idx >= MAX_VOXELS) break;
+                dummy.position.set(v.tx, v.ty, v.tz);
+                dummy.updateMatrix();
+                instancedMesh.setMatrixAt(idx, dummy.matrix);
+
+                heightToColor(v.zRobot, tmpColor);
+                instancedMesh.setColorAt(idx, tmpColor);
+                idx++;
+            }
+
+            instancedMesh.count = idx;
+            instancedMesh.instanceMatrix.needsUpdate = true;
+            if (instancedMesh.instanceColor) {
+                instancedMesh.instanceColor.needsUpdate = true;
+            }
+            voxelCountEl.textContent = String(idx);
+        }
+
+        clearBtn.addEventListener('click', () => {
+            frameBuffer.length = 0;
+            rebuildFromBuffer();
+        });
+
+        let busy = false;
+        async function pollSlamPoints() {
+            if (busy) return;
+            busy = true;
+            try {
+                const res = await fetch('/slam_points', { cache: 'no-store' });
+                if (!res.ok) return;
+                const floats = new Float32Array(await res.arrayBuffer());
+                if (floats.length >= 3) {
+                    frameBuffer.push(floats);
+                    while (frameBuffer.length > HISTORY_FRAMES) {
+                        frameBuffer.shift();
+                    }
+                    rebuildFromBuffer();
+                }
+            } catch (_) {
+                // Ignore transient network errors
+            } finally {
+                busy = false;
+            }
+        }
+
+        setInterval(pollSlamPoints, 75);
+
+        window.addEventListener('resize', () => {
+            camera.aspect = container.clientWidth / Math.max(container.clientHeight, 1);
+            camera.updateProjectionMatrix();
+            renderer.setSize(container.clientWidth, container.clientHeight);
+        });
+
+        function animate() {
+            requestAnimationFrame(animate);
+            controls.update();
+            renderer.render(scene, camera);
+        }
+        animate();
+    </script>
 </body>
 </html>

@@ -17,7 +17,7 @@ Z_MIN = -1.0
 Z_MAX = 1.0
 MAX_POINTS = 3000
 LIDAR_INVERTED = True
-LIDAR_YAW_RAD = 0.5
+LIDAR_YAW_RAD = -1.0
 
 
 def parse_laptop_ip(argv: List[str], default_ip: str) -> str:
