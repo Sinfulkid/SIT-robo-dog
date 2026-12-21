@@ -1,3 +1,4 @@
+from typing import Optional
 import json
 import time
 import rclpy
@@ -33,7 +34,7 @@ class BasicMovementTest(Node):
         self.timer = self.create_timer(0.05, self.update_motion)
         self.get_logger().info("Starting sequence: FORWARD -> BACKWARD -> LEFT -> RIGHT")
 
-    def build_request(self, api_id: int, params: dict | None = None) -> Request:
+    def build_request(self, api_id: int, params: Optional[dict] = None) -> Request:
         msg = Request()
         msg.header.identity.id = self.msg_id
         self.msg_id += 1
@@ -46,15 +47,8 @@ class BasicMovementTest(Node):
         return msg
 
     def publish_cmd(self, vx: float, vy: float, vyaw: float):
-        if abs(vx) < 1e-6 and abs(vy) < 1e-6 and abs(vyaw) < 1e-6:
-            msg = self.build_request(SPORT_API_ID_STOP_MOVE, None)
-        else:
-            params = {
-                "x": float(vx),
-                "y": float(vy),
-                "z": float(vyaw),
-            }
-            msg = self.build_request(SPORT_API_ID_MOVE, params)
+        params = {"x": 0.0 if abs(vx) < 1e-6 else float(vx), "y": 0.0 if abs(vy) < 1e-6 else float(vy), "z": 0.0 if abs(vyaw) < 1e-6 else float(vyaw)}
+        msg = self.build_request(SPORT_API_ID_MOVE, params)
         self.pub.publish(msg)
 
     def update_motion(self):
