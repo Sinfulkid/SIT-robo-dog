@@ -1,6 +1,7 @@
-import json, os, time
+import json, math, os, time
 from typing import Any, Dict, List, Optional
 from geometry_msgs.msg import Twist
+from unitree_go.msg import SportModeState
 import rclpy
 from rclpy.node import Node
 from unitree_api.msg import Request
@@ -22,6 +23,8 @@ class Go2TeachRepeat(Node):
         self.msg_id = 1
         self.pub = self.create_publisher(Request, "/api/sport/request", 10)
         self.create_subscription(Twist, "/cmd_vel_teach", self._on_teach_cmd, 10)
+        self.create_subscription(SportModeState, "/sportmodestate", self._on_sport_state, 10)
+        self.last_state_time = None
         self.recorded: List[Dict[str, Any]] = []
         self.active_seg: Optional[Dict[str, Any]] = None
         self.last_teach_time: Optional[float] = None
@@ -68,6 +71,54 @@ class Go2TeachRepeat(Node):
             if self.active_seg["duration"] >= self.min_segment_sec:
                 self.recorded.append(self.active_seg)
             self.active_seg = {"label": f"seg_{len(self.recorded)}", "vx": vx, "vy": vy, "vyaw": vyaw, "duration": dt}
+    def _peak_signed(self, vals, deadband):
+        best = 0.0
+        for v in vals:
+            if abs(v) > abs(best): best = v
+        return best if abs(best) >= deadband else 0.0
+    def _record_sample(self, vx: float, vy: float, vyaw: float, now: float) -> None:
+        qx, qy, qz = self._quantize(vx), self._quantize(vy), self._quantize(vyaw)
+        if self.active_seg is None:
+            self.active_seg = {"label": f"seg_{len(self.recorded)}", "vx": qx, "vy": qy, "vyaw": qz, "duration": 0.0}
+            self.last_teach_time = now; return
+        dt = max(0.0, now - (self.last_teach_time or now)); self.last_teach_time = now
+        stop_now = (qx == 0.0 and qy == 0.0 and qz == 0.0)
+        stop_prev = (self.active_seg["vx"] == 0.0 and self.active_seg["vy"] == 0.0 and self.active_seg["vyaw"] == 0.0)
+        close = (not stop_now and not stop_prev and abs(qx-self.active_seg["vx"])<=0.10 and abs(qy-self.active_seg["vy"])<=0.10 and abs(qz-self.active_seg["vyaw"])<=0.10)
+        if (stop_now and stop_prev) or close:
+            self.active_seg["duration"] += dt
+        else:
+            if self.active_seg["duration"] >= self.min_segment_sec: self.recorded.append(self.active_seg)
+            self.active_seg = {"label": f"seg_{len(self.recorded)}", "vx": qx, "vy": qy, "vyaw": qz, "duration": dt}
+
+    def _on_sport_state(self, msg: SportModeState) -> None:
+        if self.mode != "record_state":
+            return
+        now = time.monotonic()
+        pos = list(msg.position) if len(msg.position) >= 2 else [0.0, 0.0]
+        rpy = list(msg.imu_state.rpy) if len(msg.imu_state.rpy) >= 3 else [0.0, 0.0, 0.0]
+        yaw = float(rpy[2])
+        vel = list(msg.velocity) if len(msg.velocity) >= 2 else [0.0, 0.0]
+        gyro = list(msg.imu_state.gyroscope) if len(msg.imu_state.gyroscope) >= 3 else [0.0, 0.0, 0.0]
+        if not hasattr(self, "_win_t"):
+            self._win_t, self._win_p, self._win_y = now, pos, yaw
+            self._win_vx, self._win_vy, self._win_vyaw = [], [], []
+            return
+        self._win_vx.append(float(vel[0])); self._win_vy.append(float(vel[1])); self._win_vyaw.append(float(gyro[2]))
+        dt = now - self._win_t
+        if dt < 0.25: return
+        dx, dy = pos[0]-self._win_p[0], pos[1]-self._win_p[1]
+        dyaw = math.atan2(math.sin(yaw-self._win_y), math.cos(yaw-self._win_y))
+        c, sy = math.cos(yaw), math.sin(yaw)
+        dvx, dvy, dvyaw = (c*dx+sy*dy)/dt, (-sy*dx+c*dy)/dt, dyaw/dt
+        vx = self._peak_signed([dvx] + self._win_vx, 0.05)
+        vy = dvy if abs(dvy) >= 0.12 else 0.0
+        vyaw = dvyaw if abs(dvyaw) >= 0.18 else 0.0
+        self._win_t, self._win_p, self._win_y = now, pos, yaw
+        self._win_vx, self._win_vy, self._win_vyaw = [], [], []
+        self.last_state_time = now
+        self._record_sample(vx, vy, vyaw, now)
+
     def save_route(self) -> None:
         if self.active_seg and self.active_seg["duration"] >= self.min_segment_sec:
             self.recorded.append(self.active_seg)
@@ -92,6 +143,8 @@ class Go2TeachRepeat(Node):
             if self.last_teach_time is None or (time.monotonic() - self.last_teach_time) > 0.25:
                 self.publish_move(0.0, 0.0, 0.0)
             return
+        if self.mode == "record_state":
+            return
         if self.mode == "repeat":
             if self.replay_idx >= len(self.replay_route):
                 self.publish_move(0.0, 0.0, 0.0)
@@ -112,7 +165,7 @@ def main(args: Optional[List[str]] = None) -> None:
     except KeyboardInterrupt:
         pass
     finally:
-        if node.mode == "teach":
+        if node.mode in ("teach", "record_state"):
             node.save_route()
         node.publish_move(0.0, 0.0, 0.0)
         node.destroy_node()
