@@ -8,3 +8,10 @@ runs/
 venv
 weights/
 *.pt
+
+# Track only the production classifier weights
+!runs/
+!runs/classify/
+!runs/classify/baseline_clean_v1/
+!runs/classify/baseline_clean_v1/weights/
+!runs/classify/baseline_clean_v1/weights/best.pt
